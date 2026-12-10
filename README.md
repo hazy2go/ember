@@ -49,11 +49,13 @@ macOS will ask whether Ember can send notifications. Say yes, that's half the po
 | Widget, right-click | Small / Medium / Large, Open Activity Monitor, Hide |
 | Widget, drag | Move it |
 | Menu bar 🔥, click | Show or hide the widget |
-| Menu bar 🔥, right-click | Top 3 apps, Notifications…, Launch at Login, Quit |
+| Menu bar 🔥, right-click | Top 3 apps, Alert After, Notifications…, Launch at Login, Quit |
 
 The menu bar flame changes color when something is running hot, so you know before your lap does.
 
-**What counts as "hot"?** An app averaging 60% or more of one CPU core over roughly the last 30 seconds. A quick spike when you open a tab doesn't count; something chewing CPU nonstop does.
+**What counts as "hot"?** An app averaging 60% or more of one CPU core (a 20-second rolling average). A quick spike when you open a tab doesn't count; something chewing CPU nonstop does.
+
+**When do I get notified?** Only after an app has *stayed* hot for a while: 1 minute by default. Pick 30 seconds, 1, 2 or 5 minutes under **Alert After** in the 🔥 menu. A brief dip doesn't reset the countdown, and each app alerts at most once every 10 minutes. Every alert is also written to `~/Library/Logs/Ember.log`, in case you want to know why it pinged you at 3 am.
 
 ## How it works (aka "is this sketchy?")
 

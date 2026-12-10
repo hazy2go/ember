@@ -16,6 +16,8 @@ import UserNotifications
 enum Pref {
     static let d = UserDefaults.standard
     static var widgetVisible: Bool { get { d.object(forKey: "ember.visible") as? Bool ?? true } set { d.set(newValue, forKey: "ember.visible") } }
+    /// How long an app must stay hot before you get a notification, in seconds.
+    static var alertDelay: Double { get { d.object(forKey: "ember.alertDelay") as? Double ?? 60 } set { d.set(newValue, forKey: "ember.alertDelay") } }
 }
 
 /// Smoothed CPU (% of one core) above which an app counts as "running hot".
@@ -260,7 +262,7 @@ final class Sampler {
         var result: [AppGroup] = []
         var newHeat: [String: Double] = [:]
         for var g in groups.values {
-            let h = heat[g.id].map { $0 + (g.cpu - $0) * alpha } ?? g.cpu
+            let h = heat[g.id].map { $0 + (g.cpu - $0) * alpha } ?? (dtNs > 0 ? g.cpu * alpha : 0)
             g.heat = h; newHeat[g.id] = h
             result.append(g)
         }
@@ -771,6 +773,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     // MARK: Notifications
 
     var notified: [String: Date] = [:]        // group id → last alert (10-min cooldown per app)
+    var hotSince: [String: Date] = [:]        // group id → when it went hot and stayed hot
     var lastThermal: ProcessInfo.ThermalState = .nominal
 
     func setUpNotifications() {
@@ -799,7 +802,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         }
     }
 
+    /// One line per alert in ~/Library/Logs/Ember.log ("why did it ping me?").
+    func logAlert(_ text: String) {
+        let url = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/Ember.log")
+        let line = ISO8601DateFormatter().string(from: Date()) + "  " + text + "\n"
+        if let h = try? FileHandle(forWritingTo: url) {
+            h.seekToEndOfFile(); h.write(Data(line.utf8)); try? h.close()
+        } else {
+            try? Data(line.utf8).write(to: url)
+        }
+    }
+
     func post(_ id: String, title: String, body: String, category: String, info: [String: String] = [:]) {
+        logAlert("\(title) — \(body)")
         let n = UNMutableNotificationContent()
         n.title = title; n.body = body; n.categoryIdentifier = category
         n.sound = .default; n.userInfo = info
@@ -809,10 +824,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     func notifyIfNeeded() {
         let now = Date()
         notified = notified.filter { now.timeIntervalSince($0.value) < 600 }
-        for g in store.hogs where !g.isProtected {
+        // Hot timer with hysteresis: starts when the average crosses the line, and only resets
+        // once it drops clearly below it, so a brief dip doesn't restart the countdown.
+        var still: [String: Date] = [:]
+        for g in store.snap.groups where !g.isProtected {
+            if let t = hotSince[g.id], g.heat >= hotThreshold - 10 { still[g.id] = t }
+            else if g.isHot { still[g.id] = now }
+        }
+        hotSince = still
+        for g in store.snap.groups where !g.isProtected {
+            guard let since = hotSince[g.id], now.timeIntervalSince(since) >= Pref.alertDelay else { continue }
             if let t = notified[g.id], now.timeIntervalSince(t) < 600 { continue }
             notified[g.id] = now
-            var body = "Using \(Int(g.heat))% CPU for a while"
+            let mins = Int(now.timeIntervalSince(since) / 60)
+            var body = mins >= 1 ? "Using \(Int(g.heat))% CPU for \(mins) min" : "Using \(Int(g.heat))% CPU for \(Int(now.timeIntervalSince(since))) s"
             if let w = store.snap.battery?.watts { body += String(format: " — battery draining at %.0f W", w) }
             post("hog-\(g.id)", title: "\(g.name) is running hot", body: body + ".", category: "hog", info: ["group": g.id])
         }
@@ -872,6 +897,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         }
         m.addItem(.separator())
         m.addItem(item(panel.isVisible ? "Hide Widget" : "Show Widget", #selector(toggleWidget)))
+        let alert = NSMenuItem(title: "Alert After", action: nil, keyEquivalent: "")
+        let sub = NSMenu()
+        for (label, secs) in [("30 seconds", 30.0), ("1 minute", 60), ("2 minutes", 120), ("5 minutes", 300)] {
+            let i = item(label, #selector(setAlertDelay(_:)), on: Pref.alertDelay == secs)
+            i.representedObject = secs
+            sub.addItem(i)
+        }
+        alert.submenu = sub
+        m.addItem(alert)
         m.addItem(item("Notifications…", #selector(notificationSettings)))
         m.addItem(item("Launch at Login", #selector(toggleLogin), on: SMAppService.mainApp.status == .enabled))
         m.addItem(item("Open Activity Monitor", #selector(openAM)))
@@ -889,6 +923,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         return i
     }
 
+    @objc func setAlertDelay(_ sender: NSMenuItem) {
+        if let v = sender.representedObject as? Double { Pref.alertDelay = v }
+    }
     @objc func toggleWidget() { setVisible(!panel.isVisible) }
     @objc func openAM() { NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/Utilities/Activity Monitor.app")) }
     @objc func toggleLogin() {
